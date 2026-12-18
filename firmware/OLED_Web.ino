@@ -191,34 +191,66 @@ body{background:#0b0e13;color:#eef2f6;font:15px system-ui,sans-serif;margin:0;pa
 canvas{width:100%;background:#fff;border-radius:10px;touch-action:none;image-rendering:pixelated;display:block}
 button{font:inherit;padding:11px 14px;border-radius:10px;border:1px solid #2a3441;background:#151b23;color:#eef2f6;margin:8px 6px 0 0}
 button.on{border-color:#8fd0ff;color:#8fd0ff}
-input{font:inherit;padding:10px;border-radius:10px;border:1px solid #2a3441;background:#151b23;color:#eef2f6;width:52%}
+input{font:inherit;padding:10px;border-radius:10px;border:1px solid #2a3441;background:#151b23;color:#eef2f6;width:50%}
 #s{margin-top:12px;color:#7f8b99;font-size:13px}
+hr{border:0;border-top:1px solid #1d2530;margin:16px 0}
 </style>
 <canvas id=c width=128 height=64></canvas>
 <div><button id=pen class=on>Pen</button><button id=er>Eraser</button><button id=clr>Clear</button><button id=send>Send</button></div>
 <div style="margin-top:8px"><input id=t placeholder="text"><button id=tb>Text</button></div>
+<hr>
+<div><b>Video</b> &nbsp;<span style="color:#7f8b99;font-size:13px">12 fps, 1-bit</span></div>
+<div><button id=cam>Camera</button><button id=file>Pick file</button><button id=stop>Stop</button>
+<input id=f type=file accept="video/*" hidden></div>
 <div id=s>ready</div>
+<video id=v playsinline muted loop hidden></video>
 <script>
-const c=document.getElementById('c'),x=c.getContext('2d'),s=document.getElementById('s');
+const c=document.getElementById('c'),x=c.getContext('2d'),s=document.getElementById('s'),v=document.getElementById('v');
 x.fillStyle='#fff';x.fillRect(0,0,128,64);
-let er=0,last=null,dirty=1;
+let er=0,last=null;
 function pos(e){const r=c.getBoundingClientRect();return[Math.round((e.clientX-r.left)*128/r.width),Math.round((e.clientY-r.top)*64/r.height)];}
 function dot(p){x.fillStyle=er?'#fff':'#000';x.beginPath();x.arc(p[0],p[1],1.1,0,7);x.fill();}
-c.addEventListener('pointerdown',e=>{c.setPointerCapture(e.pointerId);last=pos(e);dot(last);dirty=1;});
-c.addEventListener('pointermove',e=>{if(!last)return;const p=pos(e);x.strokeStyle=er?'#fff':'#000';x.lineWidth=2;x.beginPath();x.moveTo(last[0],last[1]);x.lineTo(p[0],p[1]);x.stroke();last=p;dirty=1;});
+c.addEventListener('pointerdown',e=>{c.setPointerCapture(e.pointerId);last=pos(e);dot(last);});
+c.addEventListener('pointermove',e=>{if(!last)return;const p=pos(e);x.strokeStyle=er?'#fff':'#000';x.lineWidth=2;x.beginPath();x.moveTo(last[0],last[1]);x.lineTo(p[0],p[1]);x.stroke();last=p;});
 c.addEventListener('pointerup',()=>{last=null;});
-function frame(){const d=x.getImageData(0,0,128,64).data,b=new Uint8Array(1024);
-for(let y=0;y<64;y++)for(let px=0;px<128;px++){const i=(y*128+px)*4;const l=(d[i]*30+d[i+1]*59+d[i+2]*11)/100;if(l<128)b[y*16+(px>>3)]|=1<<(px&7);}return b;}
 function b64u(b){let t='';for(let i=0;i<b.length;i++)t+=String.fromCharCode(b[i]);
 return btoa(t).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
-async function send(){try{const r=await fetch('/frame',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'d='+b64u(frame())});const t=await r.text();s.textContent=r.ok?'sent':'error '+r.status+': '+t;dirty=0;}catch(e){s.textContent='failed: '+e;}}
+function encode(data){const b=new Uint8Array(1024);let sum=0;
+for(let i=0;i<data.length;i+=4)sum+=data[i]*30+data[i+1]*59+data[i+2]*11;
+const thr=(sum/(data.length/4))/100*0.85;
+for(let y=0;y<64;y++)for(let px=0;px<128;px++){const i=(y*128+px)*4;
+const l=(data[i]*30+data[i+1]*59+data[i+2]*11)/100;if(l<thr)b[y*16+(px>>3)]|=1<<(px&7);}
+return b;}
+async function post(bytes){try{const r=await fetch('/frame',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'d='+b64u(bytes)});return r.ok;}catch(e){return false;}}
+async function send(){const d=x.getImageData(0,0,128,64).data;s.textContent=await post(encode(d))?'sent':'failed';}
 document.getElementById('send').onclick=send;
 document.getElementById('clr').onclick=async()=>{x.fillStyle='#fff';x.fillRect(0,0,128,64);await fetch('/clear');s.textContent='cleared';};
-document.getElementById('pen').onclick=()=>{er=0;pen.classList.add('on');er2.classList.remove('on');};
-document.getElementById('er').onclick=()=>{er=1;er2.classList.add('on');pen.classList.remove('on');};
 const pen=document.getElementById('pen'),er2=document.getElementById('er');
+pen.onclick=()=>{er=0;pen.classList.add('on');er2.classList.remove('on');};
+er2.onclick=()=>{er=1;er2.classList.add('on');pen.classList.remove('on');};
 document.getElementById('tb').onclick=async()=>{const t=document.getElementById('t');if(!t.value)return;
 await fetch('/text?m='+encodeURIComponent(t.value));s.textContent='text sent';};
+const off=document.createElement('canvas');off.width=128;off.height=64;
+const oc=off.getContext('2d',{willReadFrequently:true});
+let running=false,stopAt=0;
+async function loop(){if(!running)return;
+  if(v.readyState>=2){
+    oc.drawImage(v,0,0,128,64);
+    await post(encode(oc.getImageData(0,0,128,64).data));
+    s.textContent='frame '+v.currentTime.toFixed(1)+'s';
+  }
+  if(Date.now()>stopAt){running=false;s.textContent='stopped';return;}
+  setTimeout(loop,83);            /* ~12 fps */
+}
+function start(){if(running)return;running=true;stopAt=Date.now()+120000;loop();}
+document.getElementById('stop').onclick=()=>{running=false;v.pause();s.textContent='stopped';};
+document.getElementById('cam').onclick=async()=>{
+  try{const st=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});
+    v.srcObject=st;v.hidden=true;await v.play();start();}
+  catch(e){s.textContent='camera blocked: '+e.message;}};
+document.getElementById('file').onclick=()=>document.getElementById('f').click();
+document.getElementById('f').onchange=e=>{const f=e.target.files[0];if(!f)return;
+  v.srcObject=null;v.src=URL.createObjectURL(f);v.hidden=true;v.play();start();};
 fetch('/diag').then(r=>r.json()).then(j=>{s.textContent='bus '+j.i2c+' · '+j.driver+' @'+j.addr;}).catch(()=>{});
 </script>)HTML";
 
