@@ -40,6 +40,7 @@ uint32_t framesDrawn = 0;
 bool hasFrame = false;
 bool useSh1106 = false;
 uint8_t i2cAddr = 0x3C;
+bool wireSwapped = false;   // true when the two data lines answer only when crossed
 
 WebServer server(80);
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C ssd(U8G2_R0, U8X8_PIN_NONE);
@@ -58,6 +59,35 @@ String scanBus() {
     }
   }
   return s.length() ? s : "none";
+}
+
+void beginWire(bool sw) {
+  Wire.end();
+  Wire.begin(sw ? SCL_PIN : SDA_PIN, sw ? SDA_PIN : SCL_PIN);
+  delay(20);
+}
+
+bool oledAnswers() {
+  String s = scanBus();
+  return s.indexOf("0x3c") >= 0 || s.indexOf("0x3d") >= 0;
+}
+
+/**
+ * Try the labelled order first. If nothing answers, try SDA and SCL crossed:
+ * a crossed pair still ACKs, but at nonsense addresses (0x38, 0x3a and the like),
+ * which is exactly what a panel with its two data wires the wrong way round
+ * looks like. Whichever order finds an OLED is the one kept.
+ */
+void autodetectBus() {
+  beginWire(false);
+  if (oledAnswers()) return;
+  beginWire(true);
+  if (oledAnswers()) {
+    wireSwapped = true;
+    Serial.println("SDA/SCL were crossed - swapped in software");
+    return;
+  }
+  beginWire(false);                       // neither order found a panel
 }
 
 /** Use whichever of the two standard OLED addresses answers; 0x3C if neither does. */
@@ -224,8 +254,7 @@ fetch('/diag').then(r=>r.json()).then(j=>{s.textContent='bus '+j.i2c+' · '+j.dr
 // ---------------------------------------------------------------- setup
 void setup() {
   Serial.begin(115200);
-  Wire.begin(SDA_PIN, SCL_PIN);
-  delay(60);
+  autodetectBus();
   Serial.print("I2C bus: ");
   Serial.println(scanBus());
   pickAddress();
@@ -245,6 +274,16 @@ void setup() {
     server.send(200, "application/json", "{\"ok\":true}");
   });
   server.on("/diag", handleDiag);
+  server.on("/swap", []() {
+    String v = server.arg("set");
+    if (v == "1") wireSwapped = true;
+    else if (v == "0") wireSwapped = false;
+    beginWire(wireSwapped);
+    pickAddress();
+    initDisplay();
+    splash();
+    server.send(200, "application/json", wireSwapped ? "{\"swap\":true}" : "{\"swap\":false}");
+  });
   server.on("/driver", []() {
     String v = server.arg("set");
     if (v == "sh1106") useSh1106 = true;
