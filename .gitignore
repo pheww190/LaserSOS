@@ -1,0 +1,13 @@
+# build output
+build/
+*.class
+*.dex
+*.apk.part
+# Android SDK / IDE
+local.properties
+.gradle/
+.idea/
+*.iml
+# signing keys
+*.jks
+*.keystore
