@@ -65,13 +65,44 @@ void sendJson() {
   server.send(200, "application/json", j);
 }
 
+/*
+ *  The ESP32 web server only fills arg("plain") when the request says
+ *  Content-Type: text/plain (or a form type). A client that sends
+ *  application/octet-stream leaves it empty, so read the body off the socket
+ *  ourselves in that case. Both paths are accepted, which is why the app can be
+ *  old or new.
+ */
 void handleFrame() {
-  String body = server.arg("plain");        // raw POST body
-  if ((int)body.length() != FRAME_BYTES) {
-    server.send(400, "text/plain", "expected 1024 bytes");
+  String body = server.arg("plain");
+  bool got = false;
+
+  if ((int)body.length() == FRAME_BYTES) {
+    memcpy(frame, body.c_str(), FRAME_BYTES);
+    got = true;
+  } else {
+    int want = server.header("Content-Length").toInt();
+    if (want == FRAME_BYTES) {
+      WiFiClient &c = server.client();
+      size_t n = 0;
+      uint32_t t0 = millis();
+      while (n < (size_t)FRAME_BYTES && millis() - t0 < 2000) {
+        if (c.available()) {
+          int r = c.read(frame + n, FRAME_BYTES - n);
+          if (r > 0) n += r;
+        } else {
+          delay(1);
+        }
+      }
+      got = (n == (size_t)FRAME_BYTES);
+    }
+  }
+
+  if (!got) {
+    char msg[64];
+    snprintf(msg, sizeof msg, "expected 1024 bytes, got %d", (int)body.length());
+    server.send(400, "text/plain", msg);
     return;
   }
-  memcpy(frame, body.c_str(), FRAME_BYTES);
   uint32_t h = hashOf(frame, FRAME_BYTES);
   if (!hasFrame || h != lastHash) {         // identical frame: no redraw
     lastHash = h;
