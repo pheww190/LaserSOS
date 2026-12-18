@@ -1,11 +1,11 @@
 package com.lasersos.app;
 
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -28,37 +28,36 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLEncoder;
 
 /**
  * OLED Sync — draw or type on the phone, the picture appears on an ESP32's
  * 128x64 OLED.
  *
- * Join the board's Wi-Fi ("OLED-Sync", password draw1234), then:
- *   - draw with a finger; "Send" pushes the frame, "Live" pushes it as you lift
- *   - type in the box and press "Text" to show a message instead
- *
- * Protocol: 1024 bytes, 1 bit per pixel, 8 pixels per byte, LSB = leftmost,
- * rows top to bottom — the same order U8g2's drawXBMP expects.
+ * Transport (unchanged): POST /frame with a form field d=<base64url of the
+ * 1024-byte framebuffer>. The board also accepts a raw text/plain body.
  */
 public class MainActivity extends Activity {
 
-    static final String VERSION = "OLED Sync 1.2 (2026-12-18)";
+    static final String VERSION = "OLED Sync 1.3 (2026-12-18)";
 
-    private static final int BG = Color.parseColor("#0e1116");
-    private static final int CARD = Color.parseColor("#171d25");
-    private static final int LINE = Color.parseColor("#26303c");
+    private static final int BG = Color.parseColor("#0b0e13");
+    private static final int CARD = Color.parseColor("#151b23");
+    private static final int CARD_HI = Color.parseColor("#1d2530");
+    private static final int LINE = Color.parseColor("#232d39");
     private static final int TEXT = Color.parseColor("#eef2f6");
-    private static final int MUTED = Color.parseColor("#8d9aa8");
+    private static final int MUTED = Color.parseColor("#7f8b99");
     private static final int ACCENT = Color.parseColor("#8fd0ff");
+    private static final int OK = Color.parseColor("#7fe0a3");
+    private static final int BAD = Color.parseColor("#ff8b80");
 
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private EditText hostField;
     private EditText textField;
     private TextView statusView;
+    private View statusDot;
     private Pad pad;
-    private Button liveButton;
+    private Button penBtn, eraserBtn, liveBtn;
 
     private boolean eraser = false;
     private boolean live = false;
@@ -70,6 +69,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         setContentView(buildUi());
+        SharedPreferences p = getSharedPreferences("oled", MODE_PRIVATE);
+        String host = p.getString("host", "192.168.4.1");
+        if (host != null && !host.isEmpty()) hostField.setText(host);
+        toolState();
     }
 
     @Override
@@ -85,66 +88,91 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        int pad0 = dp(16);
-        root.setPadding(pad0, dp(22), pad0, pad0);
+        int m = dp(18);
+        root.setPadding(m, dp(26), m, dp(18));
+
+        // header
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
 
         TextView title = new TextView(this);
         title.setText("OLED Sync");
         title.setTextColor(TEXT);
-        title.setTextSize(24);
+        title.setTextSize(26);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        root.addView(title);
+        titles.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("128 \u00d7 64 \u00b7 draw here, show it there");
+        sub.setText("draw \u00b7 type \u00b7 send to 128\u00d764");
         sub.setTextColor(MUTED);
-        sub.setTextSize(13);
-        sub.setPadding(0, dp(3), 0, dp(14));
-        root.addView(sub);
+        sub.setTextSize(12.5f);
+        sub.setPadding(0, dp(2), 0, 0);
+        titles.addView(sub);
+
+        head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        statusDot = new View(this);
+        statusDot.setBackground(circle(LINE));
+        head.addView(statusDot, new LinearLayout.LayoutParams(dp(10), dp(10)));
+        root.addView(head);
+
+        // canvas card
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(rounded(CARD, LINE, dp(16)));
+        card.setPadding(dp(8), dp(8), dp(8), dp(8));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = dp(18);
 
         pad = new Pad();
-        LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        root.addView(pad, padLp);
+        card.addView(pad);
+        root.addView(card, cardLp);
 
-        // tools
+        // tools: pen / eraser on the left, clear and live on the right
         LinearLayout tools = new LinearLayout(this);
         tools.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams toolsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        toolsLp.topMargin = dp(12);
+        toolsLp.topMargin = dp(14);
 
-        Button pen = small("Pen", () -> { eraser = false; note("pen", MUTED); });
-        Button er = small("Eraser", () -> { eraser = true; note("eraser", MUTED); });
-        Button clr = small("Clear", this::clear);
-        liveButton = small("Live: off", this::toggleLive);
+        penBtn = pill("Pen", () -> { eraser = false; toolState(); });
+        eraserBtn = pill("Eraser", () -> { eraser = true; toolState(); });
+        Button clearBtn = pill("Clear", this::clear);
+        liveBtn = pill("Live", this::toggleLive);
 
-        tools.addView(pen, weight());
-        tools.addView(er, weight());
-        tools.addView(clr, weight());
-        tools.addView(liveButton, weight());
+        tools.addView(penBtn, weight(4));
+        tools.addView(eraserBtn, weight(4));
+        tools.addView(clearBtn, weight(4));
+        tools.addView(liveBtn, weight(4));
         root.addView(tools, toolsLp);
 
+        // send
         Button send = new Button(this);
         send.setText("Send to OLED");
-        send.setTextColor(Color.parseColor("#0b1620"));
-        send.setTextSize(16);
+        send.setTextColor(Color.parseColor("#08131c"));
+        send.setTextSize(17);
         send.setAllCaps(false);
         send.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        send.setBackground(rounded(ACCENT, ACCENT, dp(12)));
+        send.setBackground(rounded(ACCENT, ACCENT, dp(14)));
+        send.setStateListAnimator(null);
         send.setOnClickListener(v -> sendFrame());
         LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-        sendLp.topMargin = dp(10);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
+        sendLp.topMargin = dp(14);
         root.addView(send, sendLp);
 
-        // text
+        // text row
         LinearLayout textRow = new LinearLayout(this);
         textRow.setOrientation(LinearLayout.HORIZONTAL);
         textRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        textLp.topMargin = dp(12);
+        textLp.topMargin = dp(14);
 
         textField = new EditText(this);
         textField.setHint("type a message");
@@ -153,40 +181,39 @@ public class MainActivity extends Activity {
         textField.setTextSize(15);
         textField.setSingleLine(true);
         textField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        textField.setBackground(rounded(CARD, LINE, dp(10)));
-        textField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        textField.setBackground(rounded(CARD, LINE, dp(12)));
+        textField.setPadding(dp(14), dp(12), dp(14), dp(12));
         textRow.addView(textField, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button textGo = small("Text", this::sendText);
-        LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(dp(84), dp(48));
-        goLp.leftMargin = dp(8);
+        Button textGo = pill("Text", this::sendText);
+        LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(dp(88), dp(50));
+        goLp.leftMargin = dp(10);
         textRow.addView(textGo, goLp);
         root.addView(textRow, textLp);
 
-        // board address + status
+        // footer: address + status
         LinearLayout addrRow = new LinearLayout(this);
         addrRow.setOrientation(LinearLayout.HORIZONTAL);
         addrRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams addrLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        addrLp.topMargin = dp(12);
+        addrLp.topMargin = dp(16);
 
         TextView l = new TextView(this);
         l.setText("Board");
         l.setTextColor(MUTED);
-        l.setTextSize(13);
+        l.setTextSize(12.5f);
         l.setPadding(0, 0, dp(10), 0);
         addrRow.addView(l);
 
         hostField = new EditText(this);
-        hostField.setText("192.168.4.1");
         hostField.setSingleLine(true);
         hostField.setTextColor(TEXT);
-        hostField.setTextSize(15);
+        hostField.setTextSize(14);
         hostField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         hostField.setBackground(rounded(CARD, LINE, dp(10)));
-        hostField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        hostField.setPadding(dp(12), dp(9), dp(12), dp(9));
         addrRow.addView(hostField, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(addrRow, addrLp);
@@ -195,37 +222,51 @@ public class MainActivity extends Activity {
         statusView.setText("ready");
         statusView.setTextColor(MUTED);
         statusView.setTextSize(12);
-        statusView.setPadding(0, dp(10), 0, 0);
+        statusView.setPadding(0, dp(12), 0, 0);
         root.addView(statusView);
 
         TextView stamp = new TextView(this);
         stamp.setText(VERSION);
-        stamp.setTextColor(Color.parseColor("#4c5866"));
+        stamp.setTextColor(Color.parseColor("#3f4a57"));
         stamp.setTextSize(11);
         LinearLayout.LayoutParams stampLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stampLp.topMargin = dp(10);
+        stampLp.topMargin = dp(12);
         root.addView(stamp, stampLp);
 
         return root;
     }
 
-    private LinearLayout.LayoutParams weight() {
+    private LinearLayout.LayoutParams weight(int gap) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.rightMargin = dp(6);
+        lp.rightMargin = dp(gap);
         return lp;
     }
 
-    private Button small(String text, Runnable action) {
+    private Button pill(String text, Runnable action) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextSize(13);
+        b.setTextSize(13.5f);
         b.setAllCaps(false);
+        b.setBackground(rounded(CARD, LINE, dp(12)));
         b.setTextColor(TEXT);
-        b.setBackground(rounded(CARD, LINE, dp(10)));
+        b.setStateListAnimator(null);
         b.setOnClickListener(v -> action.run());
         return b;
+    }
+
+    /** Reflects the current pen/eraser/live choice in the pills. */
+    private void toolState() {
+        style(penBtn, !eraser);
+        style(eraserBtn, eraser);
+        style(liveBtn, live);
+        liveBtn.setText(live ? "Live: on" : "Live");
+    }
+
+    private void style(Button b, boolean on) {
+        b.setBackground(rounded(on ? CARD_HI : CARD, on ? ACCENT : LINE, dp(12)));
+        b.setTextColor(on ? ACCENT : TEXT);
     }
 
     private GradientDrawable rounded(int fill, int stroke, int radius) {
@@ -233,6 +274,13 @@ public class MainActivity extends Activity {
         d.setColor(fill);
         d.setCornerRadius(radius);
         d.setStroke(dp(1), stroke);
+        return d;
+    }
+
+    private GradientDrawable circle(int fill) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(fill);
         return d;
     }
 
@@ -248,7 +296,7 @@ public class MainActivity extends Activity {
         final Canvas bc = new Canvas(bmp);
         final Paint ink = new Paint();
         final Paint framePaint = new Paint();
-        final Rect dst = new Rect();
+        final Paint grid = new Paint();
         float lastX = -1, lastY = -1;
 
         Pad() {
@@ -261,6 +309,7 @@ public class MainActivity extends Activity {
             framePaint.setColor(LINE);
             framePaint.setStyle(Paint.Style.STROKE);
             framePaint.setStrokeWidth(2f);
+            grid.setColor(Color.parseColor("#00000000"));
             bmp.eraseColor(Color.WHITE);
         }
 
@@ -272,11 +321,10 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            dst.set(0, 0, getWidth(), getHeight());
             Paint p = new Paint();
             p.setFilterBitmap(false);                 // keep pixels square
-            canvas.drawBitmap(bmp, null, dst, p);
-            canvas.drawRect(1, 1, getWidth() - 1, getHeight() - 1, framePaint);
+            canvas.drawBitmap(bmp, null,
+                    new android.graphics.Rect(0, 0, getWidth(), getHeight()), p);
         }
 
         @Override
@@ -318,7 +366,7 @@ public class MainActivity extends Activity {
 
     private void toggleLive() {
         live = !live;
-        liveButton.setText(live ? "Live: on" : "Live: off");
+        toolState();
         note(live ? "live: sends as you lift your finger" : "live off", MUTED);
     }
 
@@ -347,17 +395,19 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    /**
-     * The frame goes as a form field: d=<base64url of the 1024 bytes>.
-     * The ESP32 web server parses form bodies reliably; a raw binary body
-     * depends on content-type handling that varies between core versions.
-     */
+    private void rememberHost() {
+        try {
+            getSharedPreferences("oled", MODE_PRIVATE).edit()
+                    .putString("host", hostField.getText().toString().trim()).apply();
+        } catch (Exception ignored) { }
+    }
+
     private void sendFrame() {
         if (sending) { note("still sending\u2026", MUTED); return; }
         final String b = base();
-        if (b == null) { note("enter the board address", Color.parseColor("#f0a0a0")); return; }
-        final byte[] xbm = toXbm();
-        final String form = "d=" + Base64.encodeToString(xbm,
+        if (b == null) { note("enter the board address", BAD); return; }
+        rememberHost();
+        final String form = "d=" + Base64.encodeToString(toXbm(),
                 Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
         sending = true;
         note("sending frame\u2026", MUTED);
@@ -390,11 +440,11 @@ public class MainActivity extends Activity {
                 final String msg = reply.trim();
                 ui.post(() -> {
                     sending = false;
-                    if (code == 200) note("shown on OLED", ACCENT);
-                    else note("HTTP " + code + (msg.isEmpty() ? "" : ": " + msg), Color.parseColor("#f0a0a0"));
+                    if (code == 200) ok("shown on OLED");
+                    else fail("HTTP " + code + (msg.isEmpty() ? "" : ": " + msg));
                 });
             } catch (Exception e) {
-                ui.post(() -> { sending = false; fail(e); });
+                ui.post(() -> { sending = false; fail(explain(e)); });
             }
         }).start();
     }
@@ -402,16 +452,17 @@ public class MainActivity extends Activity {
     private void sendText() {
         String m = textField.getText().toString().trim();
         if (m.isEmpty()) { note("type something first", MUTED); return; }
+        rememberHost();
         try {
-            send("/text?m=" + URLEncoder.encode(m, "UTF-8"));
+            send("/text?m=" + java.net.URLEncoder.encode(m, "UTF-8"));
         } catch (Exception e) {
-            note("could not encode the text", Color.parseColor("#f0a0a0"));
+            fail("could not encode the text");
         }
     }
 
     private void send(String path) {
         final String b = base();
-        if (b == null) { note("enter the board address", Color.parseColor("#f0a0a0")); return; }
+        if (b == null) { note("enter the board address", BAD); return; }
         new Thread(() -> {
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL(b + path).openConnection();
@@ -419,19 +470,33 @@ public class MainActivity extends Activity {
                 c.setReadTimeout(4000);
                 int code = c.getResponseCode();
                 c.disconnect();
-                ui.post(() -> note(code == 200 ? "ok" : "board said HTTP " + code,
-                        code == 200 ? ACCENT : Color.parseColor("#f0a0a0")));
+                ui.post(() -> {
+                    if (code == 200) ok("ok");
+                    else fail("HTTP " + code);
+                });
             } catch (Exception e) {
-                ui.post(() -> fail(e));
+                ui.post(() -> fail(explain(e)));
             }
         }).start();
     }
 
-    private void fail(Exception e) {
+    private String explain(Exception e) {
+        if (e instanceof java.net.SocketTimeoutException) return "timed out \u2014 wrong address?";
+        if (e instanceof java.net.ConnectException) return "no answer \u2014 on OLED-Sync Wi-Fi?";
+        String m = e.getMessage();
+        return m == null ? e.getClass().getSimpleName() : m;
+    }
+
+    private void ok(String text) {
         if (!alive) return;
-        if (e instanceof java.net.SocketTimeoutException) note("timed out \u2014 wrong address?", Color.parseColor("#f0a0a0"));
-        else if (e instanceof java.net.ConnectException) note("no answer \u2014 is this phone on OLED-Sync Wi-Fi?", Color.parseColor("#f0a0a0"));
-        else note(e.getClass().getSimpleName(), Color.parseColor("#f0a0a0"));
+        statusDot.setBackground(circle(OK));
+        note(text, OK);
+    }
+
+    private void fail(String text) {
+        if (!alive) return;
+        statusDot.setBackground(circle(BAD));
+        note(text, BAD);
     }
 
     private void note(String text, int colour) {
