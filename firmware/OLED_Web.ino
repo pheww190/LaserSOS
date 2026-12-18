@@ -13,7 +13,7 @@
  *      /diag     I2C addresses found, driver, address, frames drawn
  *      /driver?set=sh1106   switch controller without a reflash
  *
- *  WIRING  OLED 4-pin:  GND -> GND,  VDD -> 3V3,  SCK/SCL -> GPIO 22,  SDA -> GPIO 21
+ *  WIRING  OLED 4-pin:  GND -> GND,  VDD -> 3V3,  SCK/SCL -> GPIO 26 (D26),  SDA -> GPIO 25 (D25)
  *  LIBRARY              Arduino IDE > Library Manager > "U8g2" by oliver
  *  BOARD                ESP32 Dev Module, upload 921600, flash 4MB
  *
@@ -27,8 +27,8 @@
 #include <U8g2lib.h>
 #include <mbedtls/base64.h>
 
-#define SDA_PIN 21
-#define SCL_PIN 22
+#define SDA_PIN 25          // data  (D25)
+#define SCL_PIN 26          // clock (D26)
 const char* AP_SSID = "OLED-Sync";
 const char* AP_PASS = "draw1234";
 
@@ -43,8 +43,9 @@ uint8_t i2cAddr = 0x3C;
 bool wireSwapped = false;   // true when the two data lines answer only when crossed
 
 WebServer server(80);
-U8G2_SSD1306_128X64_NONAME_F_HW_I2C ssd(U8G2_R0, U8X8_PIN_NONE);
-U8G2_SH1106_128X64_NONAME_F_HW_I2C  sh (U8G2_R0, U8X8_PIN_NONE);
+/* rotation, reset, clock, data — must match SDA_PIN / SCL_PIN above */
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C ssd(U8G2_R0, U8X8_PIN_NONE, SCL_PIN, SDA_PIN);
+U8G2_SH1106_128X64_NONAME_F_HW_I2C  sh (U8G2_R0, U8X8_PIN_NONE, SCL_PIN, SDA_PIN);
 U8G2 *d = nullptr;
 
 // ---------------------------------------------------------------- display
