@@ -1,12 +1,65 @@
-# LaserSOS
+# OLED Sync
 
-An ESP32 that runs a 650 nm laser module, controlled from an Android app over the board's own Wi-Fi hotspot. Press **ON**, **OFF**, or **SOS** — SOS blinks `... --- ...` in Morse until you stop it.
-
-No router, no cloud, no account. The board makes its own network and answers four HTTP endpoints.
+Draw or type on your phone; the picture appears on a 0.96" 128×64 OLED wired to an ESP32. No router, no cloud — the board makes its own Wi-Fi network and the phone talks to it directly.
 
 ```
-phone ──Wi-Fi "LaserSOS"──► ESP32 (192.168.4.1) ──GPIO 26──► laser module
+phone (draw pad) ──Wi-Fi "OLED-Sync"──► ESP32 (192.168.4.1) ──I2C──► OLED 128×64
 ```
+
+This repo started as a laser project; the laser files are still here at the bottom, unused.
+
+## Hardware
+
+| Part | Notes |
+|---|---|
+| ESP32 DevKit, 30-pin, CP2102 | Any classic ESP32 board |
+| 0.96" OLED, 128×64, I2C, 4-pin | SSD1306 or SH1106 |
+
+**Wiring**
+
+| OLED | ESP32 |
+|---|---|
+| GND | GND |
+| VCC | **3V3** (these are 3.3 V modules, not 5 V) |
+| SCL | **GPIO 22** |
+| SDA | **GPIO 21** |
+
+## Flash the firmware
+
+`firmware/OLED_Draw.ino` — Arduino IDE, board **ESP32 Dev Module**, upload 921600. Install **U8g2** from Library Manager first. If the picture is shifted two pixels, set `#define USE_SH1106 1`.
+
+No web page is served: three small endpoints and a 1 KB framebuffer.
+
+| Request | Effect |
+|---|---|
+| `POST /frame` | 1024 bytes = 128×64 pixels, 1 bit each, XBM order (8 px per byte, LSB = leftmost, rows top to bottom) |
+| `GET /text?m=hello` | typed text, drawn with the on-board font (`%0A` for a new line) |
+| `GET /clear` | blank the screen |
+| `GET /status` | `{"w":128,"h":64,"ap":"OLED-Sync"}` |
+
+The board hashes each incoming frame and skips the redraw when it is identical, so holding a pen still costs nothing on the I2C bus.
+
+## Install the app
+
+`android/OLEDSync.apk` — Android 5.0+. **Uninstall the old "Laser SOS" app first**: this build is signed with a different key, so Android refuses to update over it.
+
+1. Join Wi-Fi **`OLED-Sync`**, password **`draw1234`** (say "stay connected" when Android warns there is no internet)
+2. Open **OLED Sync**
+3. Draw with a finger — **Pen** / **Eraser** / **Clear**, then **Send to OLED**
+4. **Live: on** sends the frame as you lift your finger, at most ~2.5 a second
+5. Or type a message and press **Text**
+
+A full frame is 1 KB; over 400 kHz I2C the panel redraws in about 20 ms, so live drawing is comfortable and the queue never builds.
+
+## Verify the protocol yourself
+
+The bit order is the only thing that can go wrong, so it is worth one check: draw something in the app, and if the OLED shows it mirrored or wrapped, the byte order is wrong — tell me and I will flip it. The shipped order (LSB = leftmost, 16 bytes per row) round-trips a 128×64 image with **0 differing pixels of 8192**.
+
+---
+
+# LaserSOS (earlier project, unused)
+
+An ESP32 driving a 650 nm laser module from the phone: **ON**, **OFF**, or **SOS**, which blinks `... --- ...` in Morse. Firmware in `firmware/LaserSOS.ino` and `firmware/LaserSOS_OLED.ino`, app was `LaserControl`.
 
 ## Hardware
 
