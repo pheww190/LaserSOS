@@ -21,6 +21,10 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import android.util.Base64;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -39,7 +43,7 @@ import java.net.URLEncoder;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSION = "OLED Sync 1.1 (2026-12-18)";
+    static final String VERSION = "OLED Sync 1.2 (2026-12-18)";
 
     private static final int BG = Color.parseColor("#0e1116");
     private static final int CARD = Color.parseColor("#171d25");
@@ -343,30 +347,52 @@ public class MainActivity extends Activity {
         return out;
     }
 
+    /**
+     * The frame goes as a form field: d=<base64url of the 1024 bytes>.
+     * The ESP32 web server parses form bodies reliably; a raw binary body
+     * depends on content-type handling that varies between core versions.
+     */
     private void sendFrame() {
         if (sending) { note("still sending\u2026", MUTED); return; }
         final String b = base();
         if (b == null) { note("enter the board address", Color.parseColor("#f0a0a0")); return; }
-        final byte[] body = toXbm();
+        final byte[] xbm = toXbm();
+        final String form = "d=" + Base64.encodeToString(xbm,
+                Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
         sending = true;
         note("sending frame\u2026", MUTED);
         new Thread(() -> {
             try {
+                byte[] payload = form.getBytes("US-ASCII");
                 HttpURLConnection c = (HttpURLConnection) new URL(b + "/frame").openConnection();
                 c.setRequestMethod("POST");
                 c.setDoOutput(true);
                 c.setConnectTimeout(3000);
-                c.setReadTimeout(4000);
-                c.setFixedLengthStreamingMode(body.length);
-                c.setRequestProperty("Content-Type", "text/plain");   // the board only parses text/plain
+                c.setReadTimeout(5000);
+                c.setFixedLengthStreamingMode(payload.length);
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
                 OutputStream os = c.getOutputStream();
-                os.write(body);
+                os.write(payload);
                 os.flush();
                 os.close();
                 int code = c.getResponseCode();
+                String reply = "";
+                try {
+                    java.io.InputStream in = code == 200 ? c.getInputStream() : c.getErrorStream();
+                    if (in != null) {
+                        BufferedReader r = new BufferedReader(new InputStreamReader(in));
+                        String line;
+                        while ((line = r.readLine()) != null) reply += line;
+                        r.close();
+                    }
+                } catch (Exception ignored) { }
                 c.disconnect();
-                ui.post(() -> { sending = false; note(code == 200 ? "shown on OLED" : "board said HTTP " + code,
-                        code == 200 ? ACCENT : Color.parseColor("#f0a0a0")); });
+                final String msg = reply.trim();
+                ui.post(() -> {
+                    sending = false;
+                    if (code == 200) note("shown on OLED", ACCENT);
+                    else note("HTTP " + code + (msg.isEmpty() ? "" : ": " + msg), Color.parseColor("#f0a0a0"));
+                });
             } catch (Exception e) {
                 ui.post(() -> { sending = false; fail(e); });
             }

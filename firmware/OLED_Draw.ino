@@ -26,6 +26,7 @@
 #include <WebServer.h>
 #include <Wire.h>
 #include <U8g2lib.h>
+#include <mbedtls/base64.h>
 
 #define USE_SH1106 0
 #define SDA_PIN 21
@@ -66,20 +67,49 @@ void sendJson() {
 }
 
 /*
- *  The ESP32 web server only fills arg("plain") when the request says
- *  Content-Type: text/plain (or a form type). A client that sends
- *  application/octet-stream leaves it empty, so read the body off the socket
- *  ourselves in that case. Both paths are accepted, which is why the app can be
- *  old or new.
+ *  A frame arrives one of three ways, and any of them works:
+ *
+ *    1. POST  d=<base64url>          form field — the path the app uses, because
+ *                                    it is the one the ESP32 web server parses
+ *                                    without surprises
+ *    2. POST  body = 1024 raw bytes  Content-Type: text/plain
+ *    3. POST  body read off the socket when neither of the above produced it
+ *
+ *  Base64url is the 1024-byte framebuffer written with A-Z a-z 0-9 - _ and no
+ *  padding: 1366 characters, which fits a form field comfortably.
  */
-void handleFrame() {
-  String body = server.arg("plain");
-  bool got = false;
+bool decodeBase64Url(const String &in, uint8_t *out, size_t outLen) {
+  String s = in;
+  s.replace('-', '+');
+  s.replace('_', '/');
+  while (s.length() % 4) s += '=';
+  size_t written = 0;
+  int rc = mbedtls_base64_decode(out, outLen, &written,
+                                 (const unsigned char *)s.c_str(), s.length());
+  return rc == 0 && written == outLen;
+}
 
-  if ((int)body.length() == FRAME_BYTES) {
-    memcpy(frame, body.c_str(), FRAME_BYTES);
-    got = true;
-  } else {
+void handleFrame() {
+  bool got = false;
+  String why = "no frame";
+
+  String b64 = server.arg("d");
+  if (b64.length()) {
+    got = decodeBase64Url(b64, frame, FRAME_BYTES);
+    if (!got) { why = "bad base64 (" + String(b64.length()) + " chars)"; }
+  }
+
+  if (!got) {
+    String body = server.arg("plain");
+    if ((int)body.length() == FRAME_BYTES) {
+      memcpy(frame, body.c_str(), FRAME_BYTES);
+      got = true;
+    } else if ((int)body.length() > 0) {
+      why = "body " + String(body.length()) + " bytes, expected 1024";
+    }
+  }
+
+  if (!got) {
     int want = server.header("Content-Length").toInt();
     if (want == FRAME_BYTES) {
       WiFiClient &c = server.client();
@@ -93,16 +123,16 @@ void handleFrame() {
           delay(1);
         }
       }
-      got = (n == (size_t)FRAME_BYTES);
+      if (n == (size_t)FRAME_BYTES) got = true;
+      else why = "socket gave " + String((int)n) + " bytes";
     }
   }
 
   if (!got) {
-    char msg[64];
-    snprintf(msg, sizeof msg, "expected 1024 bytes, got %d", (int)body.length());
-    server.send(400, "text/plain", msg);
+    server.send(400, "text/plain", why.c_str());
     return;
   }
+
   uint32_t h = hashOf(frame, FRAME_BYTES);
   if (!hasFrame || h != lastHash) {         // identical frame: no redraw
     lastHash = h;

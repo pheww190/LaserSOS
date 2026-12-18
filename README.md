@@ -32,7 +32,7 @@ No web page is served: three small endpoints and a 1 KB framebuffer.
 
 | Request | Effect |
 |---|---|
-| `POST /frame` | 1024 bytes = 128×64 pixels, 1 bit each, XBM order (8 px per byte, LSB = leftmost, rows top to bottom) |
+| `POST /frame` | form field `d=` holding the 1024-byte framebuffer as **base64url** (1366 chars), 1 bit per pixel, 8 px per byte, LSB = leftmost, rows top to bottom. A raw 1024-byte `text/plain` body is also accepted, and a body read straight off the socket as a last resort. |
 | `GET /text?m=hello` | typed text, drawn with the on-board font (`%0A` for a new line) |
 | `GET /clear` | blank the screen |
 | `GET /status` | `{"w":128,"h":64,"ap":"OLED-Sync"}` |
@@ -49,7 +49,9 @@ The board hashes each incoming frame and skips the redraw when it is identical, 
 4. **Live: on** sends the frame as you lift your finger, at most ~2.5 a second
 5. Or type a message and press **Text**
 
-A full frame is 1 KB; over 400 kHz I2C the panel redraws in about 20 ms, so live drawing is comfortable and the queue never builds.
+A full frame is 1 KB, sent as 1366 base64 characters in a form field — the one encoding the ESP32 web server parses the same way in every core version. Over 400 kHz I2C the panel redraws in about 20 ms, so live drawing is comfortable and the queue never builds.
+
+If a send fails, the app now prints the board's own message, e.g. `HTTP 400: body 0 bytes, expected 1024`, which says exactly which step lost the data.
 
 ## Verify the protocol yourself
 
