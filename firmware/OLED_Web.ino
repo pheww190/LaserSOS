@@ -47,6 +47,28 @@ U8G2_SH1106_128X64_NONAME_F_HW_I2C  sh (U8G2_R0, U8X8_PIN_NONE);
 U8G2 *d = nullptr;
 
 // ---------------------------------------------------------------- display
+String scanBus() {
+  String s;
+  for (uint8_t a = 1; a < 127; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      if (s.length()) s += ",";
+      s += "0x";
+      s += String(a, HEX);
+    }
+  }
+  return s.length() ? s : "none";
+}
+
+/** Use whichever of the two standard OLED addresses answers; 0x3C if neither does. */
+void pickAddress() {
+  String s = scanBus();
+  if (s.indexOf("0x3c") >= 0)      i2cAddr = 0x3C;
+  else if (s.indexOf("0x3d") >= 0) i2cAddr = 0x3D;
+  Serial.print("OLED address: 0x");
+  Serial.println(i2cAddr, HEX);
+}
+
 void initDisplay() {
   d = useSh1106 ? (U8G2 *)&sh : (U8G2 *)&ssd;
   d->setI2CAddress(i2cAddr << 1);
@@ -72,19 +94,6 @@ void showFrame() {
   d->drawXBMP(0, 0, W, H, frame);
   d->sendBuffer();
   framesDrawn++;
-}
-
-String scanBus() {
-  String s;
-  for (uint8_t a = 1; a < 127; a++) {
-    Wire.beginTransmission(a);
-    if (Wire.endTransmission() == 0) {
-      if (s.length()) s += ",";
-      s += "0x";
-      s += String(a, HEX);
-    }
-  }
-  return s.length() ? s : "none";
 }
 
 // ---------------------------------------------------------------- frames
@@ -155,9 +164,13 @@ void handleText() {
 }
 
 void handleDiag() {
+  String bus = scanBus();
+  bool found = bus.indexOf("0x3c") >= 0 || bus.indexOf("0x3d") >= 0;
   String j = "{\"i2c\":\"";
-  j += scanBus();
-  j += "\",\"addr\":\"0x";
+  j += bus;
+  j += "\",\"found\":";
+  j += found ? "true" : "false";
+  j += ",\"addr\":\"0x";
   j += String(i2cAddr, HEX);
   j += "\",\"driver\":\"";
   j += useSh1106 ? "sh1106" : "ssd1306";
@@ -215,6 +228,7 @@ void setup() {
   delay(60);
   Serial.print("I2C bus: ");
   Serial.println(scanBus());
+  pickAddress();
 
   initDisplay();
   splash();
